@@ -21,6 +21,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from streamgraph2.data import db
+from streamgraph2.logic.spikes import score_daily_volume, top_headline
 
 router = APIRouter(tags=["Cluster Intelligence"])
 
@@ -174,39 +175,24 @@ async def get_timeline_volume():
         points = []
         for _, r in grp.iterrows():
             d_val = r["date"]
-            # Find top headline for this subreddit + date
             day_posts = df[(df["date"] == d_val) & (df["subreddit"] == sub)]
-            top_head = ""
-            if not day_posts.empty:
-                top_head = str(day_posts.loc[day_posts["score"].idxmax()]["title"])
-            
             points.append({
                 "date": str(d_val),
                 "count": int(r["count"]),
-                "top_headline": top_head
+                "top_headline": top_headline(day_posts),
             })
         series[sub] = points
 
     # Global daily total for spike detection
-    daily = df.groupby("date").size().reset_index(name="count").sort_values("date")
-    daily["rm"] = daily["count"].rolling(7, min_periods=1).mean()
-    daily["rs"] = daily["count"].rolling(7, min_periods=1).std().fillna(0)
-    daily["z"]  = ((daily["count"] - daily["rm"]) / daily["rs"].replace(0, 1)).round(3)
+    scored = score_daily_volume(df.groupby("date").size())
 
     spikes = []
-    for _, r in daily[daily["z"] >= 2.0].iterrows():
-        d_val = r["date"]
-        # Find top global headline for this date
-        day_posts = df[df["date"] == d_val]
-        top_head = ""
-        if not day_posts.empty:
-            top_head = str(day_posts.loc[day_posts["score"].idxmax()]["title"])
-            
+    for d_val, r in scored[scored["is_spike"]].iterrows():
         spikes.append({
             "date": str(d_val),
             "z_score": round(float(r["z"]), 3),
             "post_count": int(r["count"]),
-            "top_headline": top_head
+            "top_headline": top_headline(df[df["date"] == d_val]),
         })
 
     return {"series": series, "spikes": spikes}
